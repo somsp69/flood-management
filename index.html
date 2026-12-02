@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>River Monitor</title>
+<style>
+  :root { --bg:#f4f6f7; --card:#fff; --ink:#1b2a30; --muted:#6b7c82; --line:#dde4e6;
+          --safe:#2e8b57; --bad:#d33c32; --none:#d9dfe1; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1b20; --card:#172a31; --ink:#e8f0f2; --muted:#93a8ae; --line:#2a444c; --none:#2a3d44; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+         max-width:520px; margin:auto; padding:16px; padding-top:calc(16px + env(safe-area-inset-top)); padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+  h1 { font-size:1.2rem; margin:0 0 14px; }
+  h2 { font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:12px; }
+  .big { font-size:2rem; font-weight:700; margin:0; }
+  .safe { color:var(--safe); } .bad { color:var(--bad); }
+  .dot { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:8px; background:var(--none); }
+  .dot.on { background:var(--safe); } .dot.off { background:var(--bad); }
+  .sub { color:var(--muted); font-size:.85rem; margin:4px 0 0; }
+  .chart { display:flex; gap:6px; }
+  .yaxis { display:flex; flex-direction:column; justify-content:space-between; height:150px; font-size:.7rem; color:var(--muted); text-align:right; padding-bottom:0; }
+  .plot { flex:1; }
+  .bars { display:flex; align-items:flex-end; gap:3px; height:150px; border-left:1px solid var(--line); border-bottom:1px solid var(--line); background:
+          linear-gradient(to bottom, transparent calc(50% - 1px), var(--line) 50%, transparent calc(50% + 1px)); }
+  .bar { flex:1; border-radius:3px 3px 0 0; min-height:0; }
+  .bar.safe { background:var(--safe); height:30%; } .bar.bad { background:var(--bad); height:100%; }
+  .bar.now { outline:2px solid var(--ink); outline-offset:1px; }
+  .xaxis { display:flex; justify-content:space-between; font-size:.7rem; color:var(--muted); margin-top:4px; }
+  .key { display:flex; gap:12px; font-size:.78rem; color:var(--muted); margin-top:10px; flex-wrap:wrap; }
+  .key i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid var(--line); font-size:.92rem; }
+  li:last-child { border:0; }
+  li span:last-child { color:var(--muted); white-space:nowrap; font-size:.82rem; }
+  .row { display:flex; gap:8px; }
+  input { flex:1; padding:11px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-size:1rem; }
+  button { padding:11px 16px; border:0; border-radius:10px; background:var(--ink); color:var(--bg); font-size:1rem; }
+  a.link { color:var(--muted); font-size:.8rem; }
+</style>
+</head>
+<body>
+<h1>River Monitor</h1>
+
+<div class="card">
+  <h2>Current status</h2>
+  <p class="big" id="status">--</p>
+  <p class="sub" id="statusTime">Waiting for data</p>
+</div>
+
+<div class="card">
+  <h2>Device</h2>
+  <p style="margin:0;font-weight:600"><span class="dot" id="dot"></span><span id="device">Not connected</span></p>
+  <p class="sub" id="seen">No reading received yet</p>
+</div>
+
+<div class="card">
+  <h2>Today, hour by hour</h2>
+  <div class="chart">
+    <div class="yaxis"><span>Dangerous</span><span>Safe</span></div>
+    <div class="plot">
+      <div class="bars" id="hours" role="img" aria-label="Hourly river status for today"></div>
+      <div class="xaxis"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span></div>
+    </div>
+  </div>
+  <div class="key">
+    <span><i style="background:var(--safe)"></i>Safe</span>
+    <span><i style="background:var(--bad)"></i>Dangerous</span>
+    <span><i style="background:var(--none)"></i>No data</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Alert history</h2>
+  <ul id="alerts"><li><span>No alerts yet</span></li></ul>
+</div>
+
+<div class="card" id="setup">
+  <h2>Alert topic</h2>
+  <div class="row">
+    <input id="topic" placeholder="Same topic as in device code" autocomplete="off">
+    <button id="save">Save</button>
+  </div>
+</div>
+<a class="link" href="#" id="change" hidden>Change topic</a>
+
+<script>
+const $ = id => document.getElementById(id);
+const OFFLINE_AFTER_MS = 3 * 60 * 1000;   // device sends a reading every 60 s
+let es = null, seen = new Set(), readings = [], alerts = [], lastSeen = 0;
+
+function load(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }
+function store(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
+const fmtTime = t => new Date(t*1000).toLocaleString([], {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'});
+const isToday = t => new Date(t*1000).toDateString() === new Date().toDateString();
+
+function add(m) {
+  if (m.event !== 'message' || seen.has(m.id)) return;
+  seen.add(m.id);
+  const title = m.title || '';
+  if (title === 'Reading') {
+    const x = /level=(\d)/.exec(m.message || '');
+    if (x) readings.push({ t:m.time, bad: +x[1] > 0 });
+    lastSeen = Math.max(lastSeen, m.time);
+  } else if (/^(DANGER|WARNING)/.test(title)) {
+    alerts.push({ t:m.time, text:'Dangerous: water level high', bad:true });
+    readings.push({ t:m.time, bad:true });
+    lastSeen = Math.max(lastSeen, m.time);
+  } else if (/back to normal/.test(title)) {
+    alerts.push({ t:m.time, text:'Back to safe', bad:false });
+    readings.push({ t:m.time, bad:false });
+    lastSeen = Math.max(lastSeen, m.time);
+  } else if (/online/.test(title)) {
+    lastSeen = Math.max(lastSeen, m.time);
+  }
+  draw();
+}
+
+function draw() {
+  // Current status = most recent reading
+  const latest = readings.slice().sort((a,b)=>b.t-a.t)[0];
+  const s = $('status');
+  if (latest) {
+    s.textContent = latest.bad ? 'Dangerous' : 'Safe';
+    s.className = 'big ' + (latest.bad ? 'bad' : 'safe');
+    $('statusTime').textContent = 'Updated ' + fmtTime(latest.t);
+  }
+  // Device connection
+  const online = lastSeen && (Date.now() - lastSeen*1000) < OFFLINE_AFTER_MS;
+  $('dot').className = 'dot ' + (lastSeen ? (online ? 'on' : 'off') : '');
+  $('device').textContent = online ? 'Connected' : 'Not connected';
+  $('seen').textContent = lastSeen ? 'Last seen ' + fmtTime(lastSeen) : 'No reading received yet';
+  // Hourly grid for today
+  const nowH = new Date().getHours();
+  const hrs = Array.from({length:24}, () => null);
+  readings.filter(r => isToday(r.t)).forEach(r => {
+    const h = new Date(r.t*1000).getHours();
+    hrs[h] = (hrs[h] === 'bad' || r.bad) ? 'bad' : 'safe';
+  });
+  $('hours').innerHTML = hrs.map((v,h) => {
+    const label = (h % 12 || 12) + (h < 12 ? ' AM' : ' PM') + ': ' + (v === 'bad' ? 'Dangerous' : v === 'safe' ? 'Safe' : 'No data');
+    return '<div class="bar ' + (v||'') + (h===nowH ? ' now' : '') + '" title="' + label + '"></div>';
+  }).join('');
+  // Alerts
+  const list = alerts.slice().sort((a,b)=>b.t-a.t).slice(0,30);
+  $('alerts').innerHTML = list.length
+    ? list.map(a => '<li><span class="' + (a.bad?'bad':'safe') + '">' + a.text + '</span><span>' + fmtTime(a.t) + '</span></li>').join('')
+    : '<li><span>No alerts yet</span></li>';
+}
+
+function connect() {
+  const topic = $('topic').value.trim();
+  if (!topic) return;
+  store('topic', topic);
+  if (es) es.close();
+  seen = new Set(); readings = []; alerts = []; lastSeen = 0;
+  es = new EventSource('https://ntfy.sh/' + encodeURIComponent(topic) + '/sse?since=24h');
+  es.onmessage = e => { try { add(JSON.parse(e.data)); } catch(x){} };
+  $('setup').hidden = true; $('change').hidden = false;
+  draw();
+}
+
+$('save').onclick = connect;
+$('change').onclick = e => { e.preventDefault(); $('setup').hidden = false; $('change').hidden = true; };
+setInterval(draw, 30000);   // keeps "connected" status and the current hour fresh
+const t = load('topic');
+if (t) { $('topic').value = t; connect(); } else { draw(); }
+</script>
+</body>
+</html>
